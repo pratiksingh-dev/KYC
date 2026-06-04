@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
+<title>Olyv – KYC Selfie</title>
+
+<!-- MediaPipe Face Mesh -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+<style>
+  :root {
+    --ok:      #16A34A;
+    --ok-bg:   #DCFCE7;
+    --ok-text: #14532D;
+    --warn:    #D97706;
+    --warn-bg: #FEF3C7;
+    --warn-text:#78350F;
+    --fail:    #DC2626;
+    --fail-bg: #FEE2E2;
+    --fail-text:#7F1D1D;
+    --brand:   #FF6B35;
+    --dark:    #111827;
+    --mid:     #6B7280;
+    --light:   #F9FAFB;
+    --radius:  16px;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%;
+    font-family: -apple-system, 'Segoe UI', Roboto, sans-serif;
+    background: #0F1923;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* ── Phone Shell ── */
+  .phone {
+    width: 100%;
+    max-width: 360px;
+    min-height: 100vh;
+    background: #fff;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* ── Top Bar ── */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 18px 12px;
+    background: #fff;
+    border-bottom: 1px solid #F3F4F6;
+    flex-shrink: 0;
+    z-index: 10;
+  }
+  .back-btn {
+    width: 36px; height: 36px;
+    background: #F3F4F6; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; color: #374151; cursor: pointer;
+    border: none;
+  }
+  .topbar-title { font-size: 15px; font-weight: 700; color: var(--dark); }
+  .olyv-tag {
+    background: var(--brand); color: #fff;
+    font-size: 12px; font-weight: 700;
+    padding: 4px 10px; border-radius: 8px;
+    letter-spacing: 0.4px;
+  }
+
+  /* ── Camera Viewport ── */
+  .cam-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 3/4;
+    background: #111;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  #videoEl {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1); /* mirror for selfie */
+  }
+
+  /* Face oval guide */
+  .face-oval {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -54%);
+    width: 56%; aspect-ratio: 0.72;
+    border-radius: 50%;
+    border: 3px solid rgba(255,255,255,0.4);
+    transition: border-color 0.4s, box-shadow 0.4s;
+    pointer-events: none;
+    z-index: 5;
+  }
+  .face-oval.good {
+    border-color: #22C55E;
+    box-shadow: 0 0 0 3px rgba(34,197,94,0.25);
+  }
+  .face-oval.bad {
+    border-color: #EF4444;
+    box-shadow: 0 0 0 3px rgba(239,68,68,0.2);
+  }
+
+  /* Overlay gradient — bottom readability */
+  .cam-gradient {
+    position: absolute; bottom: 0; left: 0; right: 0;
+    height: 45%;
+    background: linear-gradient(transparent, rgba(0,0,0,0.72));
+    pointer-events: none;
+    z-index: 4;
+  }
+
+  /* Primary issue label — inside camera */
+  .cam-issue {
+    position: absolute;
+    bottom: 18px; left: 50%;
+    transform: translateX(-50%);
+    z-index: 6;
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    width: 86%;
+    transition: opacity 0.3s;
+  }
+  .issue-icon {
+    font-size: 28px;
+    line-height: 1;
+    filter: drop-shadow(0 2px 4px rgba(0,0,0,0.5));
+  }
+  .issue-text {
+    font-size: 15px; font-weight: 700; color: #fff;
+    text-align: center;
+    text-shadow: 0 1px 4px rgba(0,0,0,0.8);
+    line-height: 1.3;
+  }
+  .issue-sub {
+    font-size: 12px; color: rgba(255,255,255,0.8);
+    text-align: center;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.7);
+    line-height: 1.4;
+  }
+
+  /* All-clear state inside camera */
+  .cam-ready {
+    position: absolute; inset: 0;
+    background: rgba(34,197,94,0.12);
+    z-index: 3;
+    opacity: 0;
+    transition: opacity 0.4s;
+    pointer-events: none;
+  }
+  .cam-ready.show { opacity: 1; }
+
+  /* ── Checklist Strip ── */
+  .checklist {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 14px 16px 10px;
+    background: #F9FAFB;
+    flex-shrink: 0;
+    border-bottom: 1px solid #F3F4F6;
+  }
+
+  .check-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    background: #fff;
+    border: 1.5px solid #E5E7EB;
+    transition: all 0.3s;
+  }
+  .check-item.pass {
+    background: var(--ok-bg);
+    border-color: #86EFAC;
+  }
+  .check-item.fail {
+    background: var(--fail-bg);
+    border-color: #FCA5A5;
+  }
+  .check-item.warn {
+    background: var(--warn-bg);
+    border-color: #FCD34D;
+  }
+
+  .check-dot {
+    width: 22px; height: 22px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12px; flex-shrink: 0;
+    background: #E5E7EB; color: #9CA3AF;
+    transition: all 0.3s;
+  }
+  .check-item.pass .check-dot { background: var(--ok); color: #fff; }
+  .check-item.fail .check-dot { background: var(--fail); color: #fff; }
+  .check-item.warn .check-dot { background: var(--warn); color: #fff; }
+
+  .check-label {
+    font-size: 11px; font-weight: 600; color: #6B7280;
+    line-height: 1.2;
+    transition: color 0.3s;
+  }
+  .check-item.pass .check-label { color: var(--ok-text); }
+  .check-item.fail .check-label { color: var(--fail-text); }
+  .check-item.warn .check-label { color: var(--warn-text); }
+
+  /* ── Voice Toggle ── */
+  .voice-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 16px;
+    background: #fff;
+    flex-shrink: 0;
+  }
+  .voice-label {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; color: var(--mid);
+  }
+  .toggle-wrap {
+    display: flex; align-items: center; gap: 8px;
+  }
+  .toggle {
+    width: 40px; height: 22px;
+    background: #E5E7EB; border-radius: 11px;
+    position: relative; cursor: pointer;
+    transition: background 0.3s;
+    border: none; outline: none;
+  }
+  .toggle.on { background: var(--brand); }
+  .toggle::after {
+    content: '';
+    position: absolute; top: 2px; left: 2px;
+    width: 18px; height: 18px;
+    background: #fff; border-radius: 50%;
+    transition: transform 0.3s;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+  }
+  .toggle.on::after { transform: translateX(18px); }
+  .toggle-text { font-size: 11px; font-weight: 600; color: var(--mid); }
+
+  /* ── CTA ── */
+  .cta-wrap {
+    padding: 12px 16px 28px;
+    background: #fff;
+    flex-shrink: 0;
+    margin-top: auto;
+  }
+
+  .cta-btn {
+    width: 100%;
+    padding: 17px;
+    border-radius: 14px;
+    border: none;
+    font-family: inherit;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    cursor: not-allowed;
+    transition: all 0.4s;
+    background: #D1D5DB;
+    color: #9CA3AF;
+    position: relative;
+    overflow: hidden;
+  }
+  .cta-btn.ready {
+    background: var(--dark);
+    color: #fff;
+    cursor: pointer;
+    box-shadow: 0 4px 20px rgba(17,24,39,0.3);
+  }
+  .cta-btn.ready:active { transform: scale(0.98); }
+
+  .cta-hint {
+    text-align: center;
+    font-size: 11px;
+    color: #9CA3AF;
+    margin-top: 8px;
+    line-height: 1.5;
+    min-height: 16px;
+    transition: color 0.3s;
+  }
+  .cta-hint.ready-hint { color: #16A34A; font-weight: 600; }
+
+  /* ── Loading overlay ── */
+  .loading-overlay {
+    position: absolute; inset: 0;
+    background: #111;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 16px; z-index: 100;
+    transition: opacity 0.6s;
+  }
+  .loading-overlay.hidden { opacity: 0; pointer-events: none; }
+  .loading-spinner {
+    width: 44px; height: 44px;
+    border: 3px solid rgba(255,255,255,0.15);
+    border-top-color: var(--brand);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .loading-text { font-size: 13px; color: rgba(255,255,255,0.7); font-weight: 500; }
+
+  /* ── Capture flash ── */
+  .flash {
+    position: absolute; inset: 0;
+    background: #fff;
+    opacity: 0; z-index: 50;
+    pointer-events: none;
+    transition: opacity 0.1s;
+  }
+  .flash.show { opacity: 1; }
+
+  /* ── Debug panel (dev only, hidden by default) ── */
+  .debug {
+    display: none;
+    padding: 8px 16px;
+    background: #F3F4F6;
+    font-size: 10px;
+    color: #6B7280;
+    font-family: monospace;
+    line-height: 1.6;
+  }
+</style>
+</head>
+<body>
+
+<div class="phone">
+
+  <!-- Loading -->
+  <div class="loading-overlay" id="loadingOverlay">
+    <div style="font-size:32px">📷</div>
+    <div class="loading-spinner"></div>
+    <div class="loading-text">Starting camera…</div>
+  </div>
+
+  <!-- Flash effect -->
+  <div class="flash" id="flash"></div>
+
+  <!-- Top bar -->
+  <div class="topbar">
+    <button class="back-btn">←</button>
+    <span class="topbar-title">KYC Verification</span>
+    <span class="olyv-tag">olyv</span>
+  </div>
+
+  <!-- Camera -->
+  <div class="cam-wrap">
+    <video id="videoEl" autoplay playsinline muted></video>
+    <div class="face-oval" id="faceOval"></div>
+    <div class="cam-gradient"></div>
+    <div class="cam-ready" id="camReady"></div>
+
+    <!-- Issue display inside camera -->
+    <div class="cam-issue" id="camIssue">
+      <div class="issue-icon" id="issueIcon">👤</div>
+      <div class="issue-text" id="issueText">Position your face in the oval</div>
+      <div class="issue-sub" id="issueSub">Make sure your face fills the guide</div>
+    </div>
+
+    <!-- Loading inside cam -->
+    <div id="camLoading" style="position:absolute;inset:0;background:#111;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:8">
+      <div class="loading-spinner"></div>
+      <div style="color:rgba(255,255,255,0.6);font-size:12px;font-weight:500">Loading face detection…</div>
+    </div>
+  </div>
+
+  <!-- Checklist -->
+  <div class="checklist">
+    <div class="check-item" id="chk-face">
+      <div class="check-dot" id="dot-face">👤</div>
+      <div class="check-label">Face detected</div>
+    </div>
+    <div class="check-item" id="chk-light">
+      <div class="check-dot" id="dot-light">💡</div>
+      <div class="check-label">Good lighting</div>
+    </div>
+    <div class="check-item" id="chk-angle">
+      <div class="check-dot" id="dot-angle">🎯</div>
+      <div class="check-label">Facing camera</div>
+    </div>
+    <div class="check-item" id="chk-cover">
+      <div class="check-dot" id="dot-cover">🕶</div>
+      <div class="check-label">No cap / glasses</div>
+    </div>
+  </div>
+
+  <!-- Voice toggle -->
+  <div class="voice-row">
+    <div class="voice-label">
+      <span>🔊</span>
+      <span>Voice guidance</span>
+    </div>
+    <div class="toggle-wrap">
+      <span class="toggle-text" id="voiceToggleText">ON</span>
+      <button class="toggle on" id="voiceToggle" onclick="toggleVoice()"></button>
+    </div>
+  </div>
+
+  <!-- CTA -->
+  <div class="cta-wrap">
+    <button class="cta-btn" id="ctaBtn" disabled onclick="capturePhoto()">
+      Take My Selfie
+    </button>
+    <div class="cta-hint" id="ctaHint">Fix the issues above to enable</div>
+  </div>
+
+  <!-- Debug (toggle with ?debug in URL) -->
+  <div class="debug" id="debugPanel">
+    <div id="debugText">Waiting for face mesh…</div>
+  </div>
+
+</div>
+
+<script>
+// ─────────────────────────────────────────────
+//  CONFIG
+// ─────────────────────────────────────────────
+const CFG = {
+  BRIGHTNESS_MIN: 55,    // avg luminance threshold (0-255)
+  BRIGHTNESS_MAX: 210,   // overexposed threshold
+  YAW_MAX: 22,           // degrees, horizontal head turn
+  PITCH_MAX: 20,         // degrees, vertical tilt
+  FACE_SIZE_MIN: 0.22,   // face width as fraction of frame width
+  FACE_SIZE_MAX: 0.85,
+  STABLE_FRAMES: 18,     // frames all checks must pass before CTA unlocks
+  VOICE_COOLDOWN: 3500,  // ms between voice utterances
+  DEBUG: location.search.includes('debug'),
+};
+
+// ─────────────────────────────────────────────
+//  STATE
+// ─────────────────────────────────────────────
+let state = {
+  faceOk: false,
+  lightOk: false,
+  angleOk: false,
+  coverOk: false,
+  stableCount: 0,
+  allGood: false,
+  voiceOn: true,
+  lastSpoken: 0,
+  lastIssue: '',
+  modelReady: false,
+};
+
+// ─────────────────────────────────────────────
+//  DOM REFS
+// ─────────────────────────────────────────────
+const video      = document.getElementById('videoEl');
+const faceOval   = document.getElementById('faceOval');
+const camReady   = document.getElementById('camReady');
+const camIssue   = document.getElementById('camIssue');
+const issueIcon  = document.getElementById('issueIcon');
+const issueText  = document.getElementById('issueText');
+const issueSub   = document.getElementById('issueSub');
+const ctaBtn     = document.getElementById('ctaBtn');
+const ctaHint    = document.getElementById('ctaHint');
+const camLoading = document.getElementById('camLoading');
+const loadingOverlay = document.getElementById('loadingOverlay');
+const debugPanel = document.getElementById('debugPanel');
+const debugText  = document.getElementById('debugText');
+const flash      = document.getElementById('flash');
+
+if (CFG.DEBUG) debugPanel.style.display = 'block';
+
+// ─────────────────────────────────────────────
+//  VOICE GUIDANCE
+// ─────────────────────────────────────────────
+const synth = window.speechSynthesis;
+
+function speak(text) {
+  if (!state.voiceOn) return;
+  if (!synth) return;
+  const now = Date.now();
+  if (now - state.lastSpoken < CFG.VOICE_COOLDOWN) return;
+  if (state.lastIssue === text) return;
+  state.lastIssue = text;
+  state.lastSpoken = now;
+  synth.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'en-IN';
+  u.rate = 0.92;
+  u.pitch = 1.05;
+  u.volume = 1;
+  synth.speak(u);
+}
+
+function toggleVoice() {
+  state.voiceOn = !state.voiceOn;
+  const btn = document.getElementById('voiceToggle');
+  const txt = document.getElementById('voiceToggleText');
+  btn.classList.toggle('on', state.voiceOn);
+  txt.textContent = state.voiceOn ? 'ON' : 'OFF';
+  if (!state.voiceOn) synth.cancel();
+  else speak('Voice guidance is on.');
+}
+
+// ─────────────────────────────────────────────
+//  BRIGHTNESS ANALYSIS  (on video frame via canvas)
+// ─────────────────────────────────────────────
+const brightnessCanvas = document.createElement('canvas');
+const bctx = brightnessCanvas.getContext('2d', { willReadFrequently: true });
+
+function measureBrightness() {
+  const W = 80, H = 80;
+  brightnessCanvas.width = W;
+  brightnessCanvas.height = H;
+  try {
+    bctx.drawImage(video, 0, 0, W, H);
+    const data = bctx.getImageData(0, 0, W, H).data;
+    let total = 0;
+    const N = data.length / 4;
+    for (let i = 0; i < data.length; i += 4) {
+      // Perceived luminance
+      total += 0.299 * data[i] + 0.587 * data[i+1] + 0.114 * data[i+2];
+    }
+    return total / N;
+  } catch(e) {
+    return 128; // neutral fallback
+  }
+}
+
+// ─────────────────────────────────────────────
+//  LANDMARK HELPERS
+// ─────────────────────────────────────────────
+// MediaPipe Face Mesh landmark indices
+const LM = {
+  NOSE_TIP:      1,
+  NOSE_BRIDGE:   6,
+  LEFT_EYE_OUTER: 33,
+  RIGHT_EYE_OUTER: 263,
+  LEFT_EYE_INNER: 133,
+  RIGHT_EYE_INNER: 362,
+  LEFT_EAR:      234,
+  RIGHT_EAR:     454,
+  CHIN:          152,
+  FOREHEAD:      10,
+  UPPER_LIP:     13,
+  LOWER_LIP:     14,
+  // Eye landmarks for blink / occlusion
+  LEFT_EYE_TOP:  159,
+  LEFT_EYE_BOT:  145,
+  RIGHT_EYE_TOP: 386,
+  RIGHT_EYE_BOT: 374,
+  // Forehead key points for cap detection
+  FOREHEAD_L:    338,
+  FOREHEAD_R:    297,
+  BROW_L:        70,
+  BROW_R:        300,
+};
+
+function lm(landmarks, idx) {
+  return landmarks[idx];
+}
+
+// Euclidean distance (2D normalised)
+function dist2(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+// Estimate yaw (left-right head turn) from ear/nose positions
+function estimateYaw(landmarks) {
+  const noseX  = lm(landmarks, LM.NOSE_TIP).x;
+  const leftX  = lm(landmarks, LM.LEFT_EAR).x;
+  const rightX = lm(landmarks, LM.RIGHT_EAR).x;
+  const midX   = (leftX + rightX) / 2;
+  const faceW  = Math.abs(rightX - leftX);
+  if (faceW < 0.01) return 0;
+  // Ratio: 0 = centred, positive = turned right
+  const ratio = (noseX - midX) / faceW;
+  return ratio * 90; // rough degrees
+}
+
+// Estimate pitch (up-down tilt) from nose/chin/forehead
+function estimatePitch(landmarks) {
+  const noseY  = lm(landmarks, LM.NOSE_TIP).y;
+  const foreY  = lm(landmarks, LM.FOREHEAD).y;
+  const chinY  = lm(landmarks, LM.CHIN).y;
+  const faceH  = Math.abs(chinY - foreY);
+  if (faceH < 0.01) return 0;
+  const midY   = (foreY + chinY) / 2;
+  const ratio  = (noseY - midY) / faceH;
+  return ratio * 60;
+}
+
+// Eye openness ratio (EAR) — detects occlusion / dark glasses
+function eyeAspectRatio(landmarks, isLeft) {
+  const top = lm(landmarks, isLeft ? LM.LEFT_EYE_TOP  : LM.RIGHT_EYE_TOP);
+  const bot = lm(landmarks, isLeft ? LM.LEFT_EYE_BOT  : LM.RIGHT_EYE_BOT);
+  const out = lm(landmarks, isLeft ? LM.LEFT_EYE_OUTER : LM.RIGHT_EYE_OUTER);
+  const inn = lm(landmarks, isLeft ? LM.LEFT_EYE_INNER : LM.RIGHT_EYE_INNER);
+  const h = dist2(top, bot);
+  const w = dist2(out, inn);
+  return w < 0.001 ? 0 : h / w;
+}
+
+// Detect cap: forehead landmarks pushed down or missing
+function detectCap(landmarks) {
+  const brow   = (lm(landmarks, LM.BROW_L).y + lm(landmarks, LM.BROW_R).y) / 2;
+  const fore   = lm(landmarks, LM.FOREHEAD).y;
+  const chin   = lm(landmarks, LM.CHIN).y;
+  const faceH  = Math.abs(chin - fore);
+  // If eyebrows are very close to top of face estimate, likely a cap is shadowing
+  const browRatio = faceH > 0.01 ? (brow - fore) / faceH : 0.3;
+  return browRatio < 0.15; // brow unusually high = forehead cut off by cap
+}
+
+// ─────────────────────────────────────────────
+//  UI UPDATES
+// ─────────────────────────────────────────────
+const CHECKS = ['face','light','angle','cover'];
+
+function setCheck(id, status) {
+  // status: 'pass' | 'fail' | 'warn' | 'idle'
+  const item = document.getElementById('chk-'+id);
+  const dot  = document.getElementById('dot-'+id);
+  item.className = 'check-item ' + (status === 'idle' ? '' : status);
+  if (status === 'pass') dot.textContent = '✓';
+  else if (status === 'fail') dot.textContent = '✕';
+  else if (status === 'warn') dot.textContent = '~';
+  else {
+    // reset icons
+    const icons = { face:'👤', light:'💡', angle:'🎯', cover:'🕶' };
+    dot.textContent = icons[id];
+  }
+}
+
+const ISSUES = {
+  no_face:    { icon:'👤', text:'Position your face in the oval', sub:'Move closer and centre your face',        voice:'Please position your face inside the oval guide.' },
+  too_dark:   { icon:'🌑', text:'Too dark — move to better light', sub:'Step near a window or turn on a light',  voice:'It is too dark. Please move to a well lit area or face a window.' },
+  too_bright: { icon:'☀️', text:'Too much light behind you',      sub:'Don\'t stand with sun behind you',        voice:'Too much light from behind. Please face the light source instead.' },
+  turn_left:  { icon:'↩️', text:'Turn your face slightly right',   sub:'Look straight at the camera',            voice:'Please turn your face to the right a little.' },
+  turn_right: { icon:'↪️', text:'Turn your face slightly left',    sub:'Look straight at the camera',            voice:'Please turn your face to the left a little.' },
+  tilt_up:    { icon:'⬆️', text:'Lower your phone slightly',       sub:'Keep camera at eye level',               voice:'Please lower your phone a little.' },
+  tilt_down:  { icon:'⬇️', text:'Raise your phone slightly',       sub:'Keep camera at eye level',               voice:'Please raise your phone to eye level.' },
+  cap:        { icon:'🧢', text:'Please remove your cap',          sub:'Your forehead must be fully visible',    voice:'Please remove your cap before taking the selfie.' },
+  glasses:    { icon:'🕶',  text:'Please remove your glasses',     sub:'Your eyes must be clearly visible',      voice:'Please remove your glasses or sunglasses.' },
+  too_far:    { icon:'📱', text:'Move closer to the camera',       sub:'Fill the oval with your face',           voice:'Please move closer to the camera.' },
+  too_close:  { icon:'📱', text:'Move the phone a bit farther',    sub:'Give a little more space',               voice:'You are too close. Please move the phone back slightly.' },
+  all_good:   { icon:'✅', text:'Perfect — hold still',            sub:'Capturing your selfie…',                  voice:'Perfect. Hold still while we capture your selfie.' },
+};
+
+function showIssue(key) {
+  const d = ISSUES[key] || ISSUES.no_face;
+  issueIcon.textContent = d.icon;
+  issueText.textContent  = d.text;
+  issueSub.textContent   = d.sub;
+  if (key !== 'all_good') speak(d.voice);
+}
+
+// ─────────────────────────────────────────────
+//  MAIN ANALYSIS  (called on each face mesh result)
+// ─────────────────────────────────────────────
+let readySpeakDone = false;
+
+function analyse(results) {
+  const luma = measureBrightness();
+  const hasFace = results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0;
+
+  let faceOk=false, lightOk=false, angleOk=false, coverOk=false;
+  let primaryIssue = 'no_face';
+
+  // ── LIGHTING (always check, independent of face) ──
+  if (luma < CFG.BRIGHTNESS_MIN) {
+    lightOk = false;
+    setCheck('light', 'fail');
+    primaryIssue = 'too_dark';
+  } else if (luma > CFG.BRIGHTNESS_MAX) {
+    lightOk = false;
+    setCheck('light', 'warn');
+    primaryIssue = 'too_bright';
+  } else {
+    lightOk = true;
+    setCheck('light', 'pass');
+  }
+
+  if (!hasFace) {
+    setCheck('face', 'fail');
+    setCheck('angle', 'idle');
+    setCheck('cover', 'idle');
+    faceOval.className = 'face-oval bad';
+    camReady.classList.remove('show');
+    if (primaryIssue === 'too_dark' || primaryIssue === 'too_bright') {
+      showIssue(primaryIssue);
+    } else {
+      showIssue('no_face');
+    }
+    updateCTA(false);
+    if (CFG.DEBUG) debugText.textContent = `No face | luma: ${luma.toFixed(0)}`;
+    return;
+  }
+
+  // Face detected
+  faceOk = true;
+  setCheck('face', 'pass');
+
+  const landmarks = results.multiFaceLandmarks[0];
+  const noseTip   = lm(landmarks, LM.NOSE_TIP);
+  const chin      = lm(landmarks, LM.CHIN);
+  const foreHead  = lm(landmarks, LM.FOREHEAD);
+
+  // ── FACE SIZE ──
+  const faceW = dist2(lm(landmarks, LM.LEFT_EAR), lm(landmarks, LM.RIGHT_EAR));
+  if (faceW < CFG.FACE_SIZE_MIN) {
+    faceOk = false;
+    setCheck('face', 'warn');
+    primaryIssue = 'too_far';
+  } else if (faceW > CFG.FACE_SIZE_MAX) {
+    faceOk = false;
+    setCheck('face', 'warn');
+    primaryIssue = 'too_close';
+  }
+
+  // ── ANGLE ──
+  const yaw   = estimateYaw(landmarks);
+  const pitch = estimatePitch(landmarks);
+  if (Math.abs(yaw) > CFG.YAW_MAX) {
+    angleOk = false;
+    setCheck('angle', 'fail');
+    if (!primaryIssue || primaryIssue === 'no_face') {
+      primaryIssue = yaw > 0 ? 'turn_right' : 'turn_left';
+    }
+  } else if (Math.abs(pitch) > CFG.PITCH_MAX) {
+    angleOk = false;
+    setCheck('angle', 'warn');
+    if (!primaryIssue || primaryIssue === 'no_face') {
+      primaryIssue = pitch > 0 ? 'tilt_down' : 'tilt_up';
+    }
+  } else {
+    angleOk = true;
+    setCheck('angle', 'pass');
+  }
+
+  // ── OCCLUSION: CAP + GLASSES ──
+  const earL = eyeAspectRatio(landmarks, true);
+  const earR = eyeAspectRatio(landmarks, false);
+  const eyesHidden = earL < 0.12 && earR < 0.12; // both very closed = dark glasses
+  const capOn = detectCap(landmarks);
+
+  if (capOn) {
+    coverOk = false;
+    setCheck('cover', 'fail');
+    if (!primaryIssue || primaryIssue === 'no_face') primaryIssue = 'cap';
+  } else if (eyesHidden) {
+    coverOk = false;
+    setCheck('cover', 'fail');
+    if (!primaryIssue || primaryIssue === 'no_face') primaryIssue = 'glasses';
+  } else {
+    coverOk = true;
+    setCheck('cover', 'pass');
+  }
+
+  // ── COMPOUND STATE ──
+  const allPass = faceOk && lightOk && angleOk && coverOk;
+
+  if (allPass) {
+    state.stableCount++;
+  } else {
+    state.stableCount = 0;
+  }
+
+  const stableGood = state.stableCount >= CFG.STABLE_FRAMES;
+
+  faceOval.className = 'face-oval ' + (allPass ? 'good' : 'bad');
+  camReady.classList.toggle('show', stableGood);
+
+  if (stableGood) {
+    showIssue('all_good');
+    if (!readySpeakDone) {
+      speak(ISSUES.all_good.voice);
+      readySpeakDone = true;
+    }
+  } else {
+    readySpeakDone = false;
+    if (lightOk) { // only show non-light issue if light is OK (light is highest priority)
+      showIssue(primaryIssue);
+    } else {
+      showIssue(primaryIssue);
+    }
+  }
+
+  updateCTA(stableGood);
+
+  if (CFG.DEBUG) {
+    debugText.innerHTML =
+      `luma:${luma.toFixed(0)} | yaw:${yaw.toFixed(1)}° pitch:${pitch.toFixed(1)}° | faceW:${faceW.toFixed(3)}<br>` +
+      `EAR L:${earL.toFixed(3)} R:${earR.toFixed(3)} | cap:${capOn} | stable:${state.stableCount}/${CFG.STABLE_FRAMES}<br>` +
+      `CHECKS → face:${faceOk} light:${lightOk} angle:${angleOk} cover:${coverOk}`;
+  }
+}
+
+function updateCTA(ready) {
+  state.allGood = ready;
+  ctaBtn.disabled = !ready;
+  ctaBtn.classList.toggle('ready', ready);
+  if (ready) {
+    ctaHint.textContent = 'All checks passed — tap to capture';
+    ctaHint.className = 'cta-hint ready-hint';
+  } else {
+    ctaHint.textContent = 'Fix the issues above to enable';
+    ctaHint.className = 'cta-hint';
+  }
+}
+
+// ─────────────────────────────────────────────
+//  CAPTURE
+// ─────────────────────────────────────────────
+function capturePhoto() {
+  if (!state.allGood) return;
+  speak('Capturing your photo now.');
+
+  // Flash effect
+  flash.classList.add('show');
+  setTimeout(() => flash.classList.remove('show'), 150);
+
+  // Capture frame to canvas
+  const canvas = document.createElement('canvas');
+  canvas.width  = video.videoWidth;
+  canvas.height = video.videoHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.translate(canvas.width, 0);
+  ctx.scale(-1, 1); // un-mirror
+  ctx.drawImage(video, 0, 0);
+
+  // Convert & trigger download (MVP demo)
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+
+  // In production: POST dataUrl to your server / S3
+  // For MVP demo: show preview then simulate submission
+  showCapturePreview(dataUrl);
+}
+
+function showCapturePreview(dataUrl) {
+  const overlay = document.createElement('div');
+  overlay.style.cssText = `
+    position:fixed;inset:0;background:rgba(0,0,0,0.92);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:20px;z-index:200;padding:24px;
+  `;
+  overlay.innerHTML = `
+    <div style="font-size:14px;font-weight:700;color:#fff;letter-spacing:0.4px;text-transform:uppercase">
+      Photo captured
+    </div>
+    <img src="${dataUrl}" style="width:200px;height:200px;object-fit:cover;border-radius:50%;border:3px solid #22C55E"/>
+    <div style="text-align:center">
+      <div style="font-size:18px;font-weight:700;color:#22C55E;margin-bottom:6px">✓ Selfie Accepted</div>
+      <div style="font-size:13px;color:rgba(255,255,255,0.6);line-height:1.5">All quality checks passed.<br>Submitting for verification…</div>
+    </div>
+    <div style="display:flex;gap:12px;width:100%;max-width:300px">
+      <button onclick="this.closest('div[style]').remove();speak('Retaking photo.');"
+        style="flex:1;padding:14px;background:rgba(255,255,255,0.1);color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:12px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit">
+        Retake
+      </button>
+      <button onclick="submitPhoto('${dataUrl}')"
+        style="flex:2;padding:14px;background:#FF6B35;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit">
+        Submit →
+      </button>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  speak('Photo captured. Please review and submit or retake.');
+}
+
+function submitPhoto(dataUrl) {
+  speak('Submitting your selfie for verification.');
+  // In production: POST to API here
+  alert('MVP demo: Photo would be submitted to the KYC server here.\n\nIn production, POST the image to your verification endpoint.');
+}
+
+// ─────────────────────────────────────────────
+//  MEDIAPIPE SETUP
+// ─────────────────────────────────────────────
+async function initFaceMesh() {
+  const faceMesh = new FaceMesh({ locateFile: (file) =>
+    `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+  });
+
+  faceMesh.setOptions({
+    maxNumFaces: 1,
+    refineLandmarks: true,
+    minDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.5,
+  });
+
+  faceMesh.onResults((results) => {
+    if (camLoading.style.display !== 'none') {
+      camLoading.style.display = 'none';
+      loadingOverlay.classList.add('hidden');
+      state.modelReady = true;
+    }
+    analyse(results);
+  });
+
+  // Start camera via MediaPipe Camera utils
+  const camera = new Camera(video, {
+    onFrame: async () => {
+      if (state.modelReady || true) {
+        await faceMesh.send({ image: video });
+      }
+    },
+    width: 640, height: 480,
+    facingMode: 'user',
+  });
+
+  try {
+    await camera.start();
+  } catch(e) {
+    // Fallback: direct getUserMedia
+    console.warn('Camera utils failed, trying direct:', e);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: {ideal:640}, height: {ideal:480} }
+      });
+      video.srcObject = stream;
+      video.onloadedmetadata = () => {
+        setInterval(async () => {
+          await faceMesh.send({ image: video });
+        }, 100);
+      };
+      loadingOverlay.classList.add('hidden');
+    } catch(e2) {
+      camLoading.innerHTML = `
+        <div style="color:#EF4444;font-size:13px;text-align:center;padding:20px">
+          Camera access denied.<br>Please allow camera permission and reload.
+        </div>`;
+      loadingOverlay.classList.add('hidden');
+    }
+  }
+}
+
+// ─────────────────────────────────────────────
+//  BOOT
+// ─────────────────────────────────────────────
+window.addEventListener('load', () => {
+  initFaceMesh().catch(console.error);
+
+  // iOS: speech synthesis needs a user gesture first
+  document.addEventListener('touchstart', () => {
+    if (synth && synth.speaking === false) {
+      const u = new SpeechSynthesisUtterance('');
+      synth.speak(u);
+    }
+  }, { once: true });
+});
+</script>
+</body>
+</html>
